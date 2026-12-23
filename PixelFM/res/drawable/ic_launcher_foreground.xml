@@ -1,0 +1,101 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft ambient drop shadow under main expressive badge -->
+    <path
+        android:pathData="M54,25.5 C64.5,25.5 70.5,29.5 75.5,34.5 C80.5,39.5 84.5,45.5 84.5,56 C84.5,66.5 80.5,72.5 75.5,77.5 C70.5,82.5 64.5,86.5 54,86.5 C43.5,86.5 37.5,82.5 32.5,77.5 C27.5,72.5 23.5,66.5 23.5,56 C23.5,45.5 27.5,39.5 32.5,34.5 C37.5,29.5 43.5,25.5 54,25.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="32"
+                android:startY="32"
+                android:endX="80"
+                android:endY="86"
+                android:type="linear">
+                <item android:color="#261D4ED8" android:offset="0.0" />
+                <item android:color="#081D4ED8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Main Material 3 Expressive organic rounded dial shape -->
+    <path
+        android:pathData="M54,24 C64.8,24 70.6,28.2 75.2,32.8 C79.8,37.4 84,43.2 84,54 C84,64.8 79.8,70.6 75.2,75.2 C70.6,79.8 64.8,84 54,84 C43.2,84 37.4,79.8 32.8,75.2 C28.2,70.6 24,64.8 24,54 C24,43.2 28.2,37.4 32.8,32.8 C37.4,28.2 43.2,24 54,24 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="28"
+                android:startY="26"
+                android:endX="80"
+                android:endY="82"
+                android:type="linear">
+                <item android:color="#5EEAD4" android:offset="0.0" />
+                <item android:color="#38BDF8" android:offset="0.35" />
+                <item android:color="#3B82F6" android:offset="0.72" />
+                <item android:color="#6366F1" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Telescopic radio antenna & broadcast wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M42.5,44.5 L59.5,34.5"
+        android:strokeColor="#E0F2FE"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.0" />
+    <path
+        android:fillColor="#F0F9FF"
+        android:pathData="M60,32.3 A2.2,2.2 0 1,1 59.99,32.3 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M64.2,31.2 A5.2,5.2 0 0,1 64.2,37.8"
+        android:strokeColor="#F0F9FF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67.6,28.8 A9.0,9.0 0 0,1 67.6,40.2"
+        android:strokeColor="#BAE6FD"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1" />
+
+    <!-- Soft drop shadow behind frosted radio body -->
+    <path
+        android:fillColor="#240F172A"
+        android:pathData="M43,44.5 L65,44.5 A7,7 0 0,1 72,51.5 L72,63.5 A7,7 0 0,1 65,70.5 L43,70.5 A7,7 0 0,1 36,63.5 L36,51.5 A7,7 0 0,1 43,44.5 Z" />
+
+    <!-- Luminous frosted radio chassis -->
+    <path android:pathData="M43,43 L65,43 A7,7 0 0,1 72,50 L72,62 A7,7 0 0,1 65,69 L43,69 A7,7 0 0,1 36,62 L36,50 A7,7 0 0,1 43,43 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="38"
+                android:startY="43"
+                android:endX="70"
+                android:endY="69"
+                android:type="linear">
+                <item android:color="#F0F9FF" android:offset="0.0" />
+                <item android:color="#BAE6FD" android:offset="0.55" />
+                <item android:color="#7DD3FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Radio tuner dial (left) -->
+    <path
+        android:fillColor="#0F2C6E"
+        android:pathData="M45.5,50.5 A5.5,5.5 0 1,1 45.49,50.5 Z" />
+    <path
+        android:fillColor="#BAE6FD"
+        android:pathData="M45.5,54.2 A1.8,1.8 0 1,1 45.49,54.2 Z" />
+
+    <!-- Sound / Music Note (right) -->
+    <path
+        android:fillColor="#0F2C6E"
+        android:pathData="M56.8,56.6 A3.7,3.7 0 1,1 56.79,56.6 Z" />
+    <path
+        android:fillColor="#0F2C6E"
+        android:pathData="M58.4,49.0 C58.4,48.3 59.0,47.8 59.7,48.0 L65.4,49.5 C66.0,49.7 66.4,50.2 66.4,50.8 L66.4,52.8 C66.4,53.4 65.8,53.9 65.2,53.7 L60.8,52.5 L60.8,60.3 L58.4,60.3 Z" />
+</vector>
