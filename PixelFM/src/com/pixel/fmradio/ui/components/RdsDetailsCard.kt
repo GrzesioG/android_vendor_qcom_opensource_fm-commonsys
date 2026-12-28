@@ -142,8 +142,9 @@ fun RdsDetailsCard(
                     )
                 }
 
+                val hasPi = rdsInfo.programId in 1..0xFFFF || rdsInfo.callSign.isNotBlank()
                 val hasBadges = rdsInfo.programTypeLabel.isNotBlank() ||
-                    rdsInfo.callSign.isNotBlank() ||
+                    hasPi ||
                     rdsInfo.rtPlusTags.isNotEmpty()
 
                 if (hasBadges) {
@@ -154,8 +155,13 @@ fun RdsDetailsCard(
                         if (rdsInfo.programTypeLabel.isNotBlank()) {
                             StatusBadge(text = rdsInfo.programTypeLabel, highlighted = true)
                         }
-                        if (rdsInfo.callSign.isNotBlank()) {
-                            StatusBadge(text = "PI ${rdsInfo.callSign}", highlighted = false)
+                        if (hasPi) {
+                            val piText = if (rdsInfo.programId in 1..0xFFFF) {
+                                String.format(java.util.Locale.US, "PI %04X", rdsInfo.programId)
+                            } else {
+                                "PI ${rdsInfo.callSign}"
+                            }
+                            StatusBadge(text = piText, highlighted = false)
                         }
                         if (rdsInfo.rtPlusTags.isNotEmpty()) {
                             AssistChip(

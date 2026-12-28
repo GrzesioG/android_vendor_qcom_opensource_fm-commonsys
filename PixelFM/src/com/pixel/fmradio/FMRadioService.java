@@ -159,6 +159,9 @@ public class FMRadioService extends Service
    private boolean mSpeakerPhoneOn = false;
    private int mCallStatus = 0;
    private BroadcastReceiver mScreenOnOffReceiver = null;
+   private PowerManager mPowerManager = null;
+   private volatile boolean mIsScreenOn = true;
+   private boolean mPendingRdsNotificationRefresh = false;
    final Handler mHandler = new Handler();
    private boolean misAnalogPathEnabled = false;
    private boolean mA2dpDisconnected = false;
@@ -173,6 +176,32 @@ public class FMRadioService extends Service
    private ArrayList<Integer> mScannedFrequencies = new ArrayList<Integer>();
 
    private FmRxRdsData mFMRxRDSData=null;
+   private int mCurrentPi = 0;
+   private int mCurrentPty = 0;
+   private int mCurrentEcc = 0;
+   private static java.lang.reflect.Method sGetPsBufferMethod = null;
+   private static boolean sGetPsBufferChecked = false;
+
+   private static byte[] readRawRdsBufferSafely() {
+       try {
+           if (!sGetPsBufferChecked) {
+               sGetPsBufferChecked = true;
+               Class<?> cls = Class.forName("qcom.fmradio.FmReceiverJNI");
+               java.lang.reflect.Method m = cls.getDeclaredMethod("getPsBuffer", byte[].class);
+               m.setAccessible(true);
+               sGetPsBufferMethod = m;
+           }
+           if (sGetPsBufferMethod != null) {
+               Object res = sGetPsBufferMethod.invoke(null, new Object[]{ new byte[256] });
+               if (res instanceof byte[]) {
+                   return (byte[]) res;
+               }
+           }
+       } catch (Throwable t) {
+           Log.w(LOGTAG, "readRawRdsBufferSafely failed: " + t.getMessage());
+       }
+       return null;
+   }
    // interval after which we stop the service when idle
    private static final int IDLE_DELAY = 60000;
    private File mA2DPSampleFile = null;
@@ -218,16 +247,21 @@ public class FMRadioService extends Service
    private Thread mRecordServiceCheckThread = null;
    private MediaSession mSession;
    private FmMediaNotificationHelper mNotificationHelper;
-   private final Runnable mStationChangeListener = new Runnable() {
+   private Notification mLastPostedNotification = null;
+   private static final long NOTIFICATION_DEBOUNCE_MS = 1000L;
+   private final Object mSlimbusLock = new Object();
+   private final Runnable mNotificationUpdateRunnable = new Runnable() {
        @Override
        public void run() {
            if (isFmOn()) {
-               mHandler.post(() -> {
-                   if (isFmOn()) {
-                       startNotification();
-                   }
-               });
+               startNotification();
            }
+       }
+   };
+   private final Runnable mStationChangeListener = new Runnable() {
+       @Override
+       public void run() {
+           scheduleRdsNotificationUpdate();
        }
    };
    private boolean mIsSSRInProgress = false;
@@ -255,6 +289,7 @@ public class FMRadioService extends Service
    private static Object mNotificationLock = new Object();
 
    private boolean mEventReceived = false;
+   private boolean mPendingAfSync = false;
    private boolean isfmOffFromApplication = false;
    private AudioFocusRequest mGainFocusReq;
    private PhoneStateCallback mPhoneStateCallback;
@@ -269,8 +304,8 @@ public class FMRadioService extends Service
    private static final int AUDIO_ENCODING_FORMAT =
            AudioFormat.ENCODING_PCM_16BIT;
    private static final int FM_RECORD_BUF_SIZE =
-           AudioRecord.getMinBufferSize(AUDIO_SAMPLE_RATE,
-                   AUDIO_CHANNEL_CONFIG, AUDIO_ENCODING_FORMAT);
+           Math.max(AudioRecord.getMinBufferSize(AUDIO_SAMPLE_RATE,
+                   AUDIO_CHANNEL_CONFIG, AUDIO_ENCODING_FORMAT) * 4, 8192);
    private AudioRecord mAudioRecord = null;
 
    public FMRadioService() {
@@ -290,6 +325,8 @@ public class FMRadioService extends Service
       }
       tmgr.registerTelephonyCallback(getApplicationContext().getMainExecutor(), mPhoneStateCallback);
       PowerManager pm = (PowerManager)getSystemService(Context.POWER_SERVICE);
+      mPowerManager = pm;
+      mIsScreenOn = (pm == null || pm.isInteractive());
       mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, this.getClass().getName());
       mWakeLock.setReferenceCounted(false);
       /* Register for Screen On/off broadcast notifications */
@@ -436,12 +473,17 @@ public class FMRadioService extends Service
                 AUDIO_ENCODING_FORMAT, FM_RECORD_BUF_SIZE);
 
         mAudioTrack = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
                 .setAudioFormat(new AudioFormat.Builder()
                         .setEncoding(AUDIO_ENCODING_FORMAT)
                         .setSampleRate(AUDIO_SAMPLE_RATE)
                         .setChannelIndexMask(AUDIO_CHANNEL_CONFIG)
                         .build())
                 .setBufferSizeInBytes(FM_RECORD_BUF_SIZE)
+                .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
         Log.d(LOGTAG, " adding RoutingChangedListener() ");
         mAudioTrack.addOnRoutingChangedListener(mRoutingListener, null);
@@ -510,6 +552,7 @@ public class FMRadioService extends Service
         @Override
         public void run() {
             try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
                 Log.d(LOGTAG, "RecordSinkThread: run started ");
                 byte[] buffer = new byte[FM_RECORD_BUF_SIZE];
                 while (isRecordSinking()) {
@@ -541,12 +584,10 @@ public class FMRadioService extends Service
                                 + "error size: " + size);
                         continue;
                     }
-                    byte[] tmpBuf = new byte[size];
-                    System.arraycopy(buffer, 0, tmpBuf, 0, size);
                     // Check again to avoid noises, because RecordSink may be changed
                     // while AudioRecord is reading.
                     if (isRecordSinking()) {
-                        mAudioTrack.write(tmpBuf, 0, tmpBuf.length);
+                        mAudioTrack.write(buffer, 0, size);
                     } else {
                         mCurrentFrame = 0;
                         Log.d(LOGTAG,
@@ -910,7 +951,7 @@ public class FMRadioService extends Service
                         }
                     } else if (action.equals(BluetoothA2dp.ACTION_ACTIVE_DEVICE_CHANGED)) {
                             mHandler.removeCallbacks(mFmVolumeHandler);
-                            mHandler.post(mFmVolumeHandler);
+                            mHandler.postDelayed(mFmVolumeHandler, 1500);
 
                     } else if (action.equals(BluetoothAdapter.ACTION_STATE_CHANGED)) {
                         int state =
@@ -918,7 +959,7 @@ public class FMRadioService extends Service
                         Log.d(LOGTAG, "ACTION_STATE_CHANGED state :"+ state);
                         if (state == BluetoothAdapter.STATE_OFF) {
                             mHandler.removeCallbacks(mFmVolumeHandler);
-                            mHandler.post(mFmVolumeHandler);
+                            mHandler.postDelayed(mFmVolumeHandler, 1500);
                         }
                     }
                 }
@@ -1037,12 +1078,6 @@ public class FMRadioService extends Service
 
     final Runnable    mFmVolumeHandler = new Runnable() {
         public void run() {
-            try {
-                Thread.sleep(1500);
-            } catch (Exception ex) {
-                Log.d( LOGTAG, "RunningThread InterruptedException");
-                return;
-            }
             setCurrentFMVolume();
         }
     };
@@ -1086,6 +1121,7 @@ public class FMRadioService extends Service
                     if( true != fmOn() ) {
                         return;
                     }
+                    tune(FmSharedPreferences.getTunedFrequency());
                     try
                     {
                         mCallbacks.onEnabled();
@@ -1381,13 +1417,15 @@ public class FMRadioService extends Service
                             e.printStackTrace();
                         }
                     } else {
-                        fmOn();
-                        try {
-                            if (mCallbacks != null ) {
-                                mCallbacks.onEnabled();
+                        if (fmOn()) {
+                            tune(FmSharedPreferences.getTunedFrequency());
+                            try {
+                                if (mCallbacks != null ) {
+                                    mCallbacks.onEnabled();
+                                }
+                            } catch (RemoteException e) {
+                                e.printStackTrace();
                             }
-                        } catch (RemoteException e) {
-                            e.printStackTrace();
                         }
                     }
                     return true;
@@ -1968,14 +2006,22 @@ public class FMRadioService extends Service
       }
  };
 
+   private static boolean isWiredHeadsetType(int deviceType) {
+       return deviceType == AudioDeviceInfo.TYPE_WIRED_HEADSET
+               || deviceType == AudioDeviceInfo.TYPE_WIRED_HEADPHONES;
+   }
+
    private class AudioRoutingListener implements AudioRouting.OnRoutingChangedListener {
        public void onRoutingChanged(AudioRouting audioRouting) {
            Log.d(LOGTAG, " onRoutingChanged  + currdevice " + mCurrentDevice);
            AudioDeviceInfo routedDevice = audioRouting.getRoutedDevice();
            // if routing is nowhere, we get routedDevice as null
            if (routedDevice != null) {
-               Log.d(LOGTAG, " Audio Routed to device id " + routedDevice.getType());
-               if (routedDevice.getType() != mCurrentDevice) {
+               int routedType = routedDevice.getType();
+               Log.d(LOGTAG, " Audio Routed to device id " + routedType);
+               boolean sameWiredHeadset = isWiredHeadsetType(routedType)
+                       && isWiredHeadsetType(mCurrentDevice);
+               if (!sameWiredHeadset && routedType != mCurrentDevice) {
                    startApplicationLoopBack(mCurrentDevice);
                }
            }
@@ -2097,12 +2143,14 @@ public class FMRadioService extends Service
                     String action = intent.getAction();
                     if (action.equals(Intent.ACTION_SCREEN_ON)) {
                        Log.d(LOGTAG, "ACTION_SCREEN_ON Intent received");
+                       mIsScreenOn = true;
                        //Screen turned on, set FM module into normal power mode
                        mHandler.post(mScreenOnHandler);
                     }
                     else if (action.equals(Intent.ACTION_SCREEN_OFF)) {
                        Log.d(LOGTAG, "ACTION_SCREEN_OFF Intent received");
-                       //Screen turned on, set FM module into low power mode
+                       mIsScreenOn = false;
+                       //Screen turned off, set FM module into low power mode
                        mHandler.post(mScreenOffHandler);
                     }
                 }
@@ -2114,28 +2162,59 @@ public class FMRadioService extends Service
         }
     }
 
+    private boolean isScreenInteractive() {
+        return mIsScreenOn && (mPowerManager == null || mPowerManager.isInteractive());
+    }
+
     /* Handle all the Screen On actions:
-       Set FM Power mode to Normal
+       Set FM Power mode to Normal and flush any deferred RDS notification refresh
      */
     final Runnable    mScreenOnHandler = new Runnable() {
        public void run() {
+          mIsScreenOn = true;
           setLowPowerMode(false);
+          if (mPendingRdsNotificationRefresh && isFmOn()) {
+              mPendingRdsNotificationRefresh = false;
+              scheduleNotificationUpdate(true);
+          }
        }
     };
     /* Handle all the Screen Off actions:
-       Set FM Power mode to Low Power
-       This will reduce all the interrupts coming up from the SoC, saving power
+       Set FM Power mode to Low Power and cancel queued RDS notification updates
      */
     final Runnable    mScreenOffHandler = new Runnable() {
        public void run() {
+          mIsScreenOn = false;
+          mHandler.removeCallbacks(mNotificationUpdateRunnable);
           setLowPowerMode(true);
        }
     };
 
+   public void scheduleRdsNotificationUpdate() {
+      if (!isScreenInteractive()) {
+          mPendingRdsNotificationRefresh = true;
+          return;
+      }
+      scheduleNotificationUpdate(false);
+   }
+
+   public void scheduleNotificationUpdate(boolean immediate) {
+      mHandler.removeCallbacks(mNotificationUpdateRunnable);
+      if (immediate) {
+          if (getMainLooper().isCurrentThread()) {
+              if (isFmOn()) {
+                  startNotification();
+              }
+          } else {
+              mHandler.post(mNotificationUpdateRunnable);
+          }
+      } else {
+          mHandler.postDelayed(mNotificationUpdateRunnable, NOTIFICATION_DEBOUNCE_MS);
+      }
+   }
+
    /* Show the FM Notification using PixelOS MediaStyle */
    public void startNotification() {
-      Log.d(LOGTAG, "startNotification");
-
       synchronized (mNotificationLock) {
           ensureMediaSession();
           int freq = mFreq > 0 ? mFreq : FmSharedPreferences.getTunedFrequency();
@@ -2156,8 +2235,16 @@ public class FMRadioService extends Service
           if (!mSession.isActive()) {
               mSession.setActive(true);
           }
+          if (mFMOn && mLastPostedNotification == notification) {
+              return;
+          }
+          if (isScreenInteractive()) {
+              mPendingRdsNotificationRefresh = false;
+          }
+          Log.d(LOGTAG, "startNotification");
           startForeground(FMRADIOSERVICE_STATUS, notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+          mLastPostedNotification = notification;
           mFMOn = true;
       }
    }
@@ -2174,6 +2261,14 @@ public class FMRadioService extends Service
    }
 
    private void gotoIdleState() {
+      mHandler.removeCallbacks(mNotificationUpdateRunnable);
+      mPendingRdsNotificationRefresh = false;
+      synchronized (mNotificationLock) {
+          mLastPostedNotification = null;
+          if (mNotificationHelper != null) {
+              mNotificationHelper.resetCache();
+          }
+      }
       mDelayedStopHandler.removeCallbacksAndMessages(null);
       cancelAlarms();
       setAlarmDelayedServiceStop();
@@ -2555,9 +2650,7 @@ public class FMRadioService extends Service
       {
          FMRadioService svc = mService.get();
          if (svc != null && svc.isFmOn()) {
-             svc.mHandler.post(() -> {
-                 if (svc.isFmOn()) svc.startNotification();
-             });
+             svc.scheduleNotificationUpdate(true);
          }
       }
 
@@ -2614,12 +2707,14 @@ public class FMRadioService extends Service
    private boolean enableSlimbus(int flag) {
        Log.d(LOGTAG, "enableSlimbus");
        boolean bStatus = false;
-       if (mReceiver != null)
-       {
-           // Send command to enable/disable FM core
-           mEventReceived = false;
-           mReceiver.EnableSlimbus(flag);
-           bStatus = waitForFWEvent();
+       synchronized (mSlimbusLock) {
+           if (mReceiver != null)
+           {
+               // Send command to enable/disable FM core
+               mEventReceived = false;
+               mReceiver.EnableSlimbus(flag);
+               bStatus = waitForFWEvent();
+           }
        }
        return bStatus;
    }
@@ -2666,18 +2761,20 @@ public class FMRadioService extends Service
            bStatus = setLowPowerMode(false);
            Log.d(LOGTAG, "setLowPowerMode done, Status :" +  bStatus);
 
+           boolean autoAf = FmSharedPreferences.getAutoAFSwitch();
            if (mReceiver != null && StationRepository.Companion.getInstance(this).isRdsEnabled()) {
-               bStatus = mReceiver.registerRdsGroupProcessing(FmReceiver.FM_RX_RDS_GRP_RT_EBL|
-                                                           FmReceiver.FM_RX_RDS_GRP_PS_EBL|
-                                                           FmReceiver.FM_RX_RDS_GRP_AF_EBL|
-                                                           FmReceiver.FM_RX_RDS_GRP_PS_SIMPLE_EBL|
-                                                           FmReceiver.FM_RX_RDS_GRP_ECC_EBL|
-                                                           FmReceiver.FM_RX_RDS_GRP_PTYN_EBL|
-                                                           FmReceiver.FM_RX_RDS_GRP_RT_PLUS_EBL);
-                Log.d(LOGTAG, "registerRdsGroupProcessing done, Status :" +  bStatus);
+               int rdsMask = FmReceiver.FM_RX_RDS_GRP_RT_EBL
+                       | FmReceiver.FM_RX_RDS_GRP_PS_EBL
+                       | FmReceiver.FM_RX_RDS_GRP_PS_SIMPLE_EBL
+                       | FmReceiver.FM_RX_RDS_GRP_AF_EBL
+                       | FmReceiver.FM_RX_RDS_GRP_ECC_EBL
+                       | FmReceiver.FM_RX_RDS_GRP_PTYN_EBL
+                       | FmReceiver.FM_RX_RDS_GRP_RT_PLUS_EBL;
+               bStatus = mReceiver.registerRdsGroupProcessing(rdsMask);
+               Log.d(LOGTAG, "registerRdsGroupProcessing done, Status :" + bStatus);
             }
             mFreq = FmSharedPreferences.getTunedFrequency();
-            bStatus = enableAutoAF(FmSharedPreferences.getAutoAFSwitch());
+            bStatus = enableAutoAF(autoAf);
             Log.d(LOGTAG, "enableAutoAF done, Status :" +  bStatus);
 
             /* Read back to verify the internal Antenna mode*/
@@ -2815,6 +2912,7 @@ public class FMRadioService extends Service
 
       fmOperationsOff();
       stop();
+      StationRepository.Companion.getInstance(this).flushPendingSaves();
       try {
           Thread.sleep(200);
       } catch (Exception ex) {
@@ -3317,13 +3415,12 @@ public class FMRadioService extends Service
       return str;
    }
    public int  getExtenCountryCode() {
-      int val = 0;
-      if (mFMRxRDSData != null)
-      {
-         val = mFMRxRDSData.getECountryCode();
+      int val = (mFMRxRDSData != null) ? (mFMRxRDSData.getECountryCode() & 0xFF) : 0;
+      if (val <= 0) {
+         val = mCurrentEcc;
       }
       Log.d(LOGTAG, "eCountry Code :[" + val +"]");
-      return val;
+      return (val > 0 && val <= 0xFF) ? val : 0;
    }
 
    /* Retrieves the RDS Program Type (PTY) code.
@@ -3336,13 +3433,12 @@ public class FMRadioService extends Service
     *        3. The "cached" data fields are always "cleared" when the tune status changes.
     */
    public int getProgramType() {
-      int pty = -1;
-      if (mFMRxRDSData != null)
-      {
-         pty = mFMRxRDSData.getPrgmType();
+      int pty = (mFMRxRDSData != null) ? mFMRxRDSData.getPrgmType() : -1;
+      if (pty < 0 || pty > 31) {
+         pty = mCurrentPty;
       }
       Log.d(LOGTAG, "PTY: [" + pty + "]");
-      return pty;
+      return (pty >= 0 && pty <= 31) ? pty : 0;
    }
 
    /* Retrieves the RDS Program Identifier (PI).
@@ -3355,13 +3451,12 @@ public class FMRadioService extends Service
     *        3. The "cached" data fields are always "cleared" when the tune status changes.
     */
    public int getProgramID() {
-      int pi = -1;
-      if (mFMRxRDSData != null)
-      {
-         pi = mFMRxRDSData.getPrgmId();
+      int pi = (mFMRxRDSData != null) ? mFMRxRDSData.getPrgmId() : -1;
+      if (pi <= 0 || pi > 0xFFFF) {
+         pi = mCurrentPi;
       }
       Log.d(LOGTAG, "PI: [" + pi + "]");
-      return pi;
+      return (pi > 0 && pi <= 0xFFFF) ? pi : 0;
    }
 
    /* Set the FM Power Mode on the FM hardware SoC.
@@ -3374,7 +3469,7 @@ public class FMRadioService extends Service
    public boolean setLowPowerMode(boolean bLowPower)
    {
       boolean bCommandSent=false;
-      if (mReceiver != null)
+      if (mReceiver != null && isFmOn())
       {
          Log.d(LOGTAG, "setLowPowerMode: " + bLowPower);
          if(bLowPower)
@@ -3384,9 +3479,29 @@ public class FMRadioService extends Service
          else
          {
             bCommandSent = mReceiver.setPowerMode(FmReceiver.FM_RX_NORMAL_POWER_MODE);
+            if (bCommandSent) {
+                /*
+                 * fm_helium.so set_low_power_mode(0) unconditionally resets
+                 * g_rds_grp_proc_ps = 0xFF (which re-enables AF_JUMP_ENABLE).
+                 * Re-apply the user's Auto-AF and RDS preferences immediately.
+                 */
+                syncRdsAndAutoAfState();
+            }
          }
       }
       return bCommandSent;
+   }
+
+   private void syncRdsAndAutoAfState() {
+      if (mReceiver == null || !isFmOn()) {
+          return;
+      }
+      boolean autoAf = FmSharedPreferences.getAutoAFSwitch();
+      if (!enableAutoAF(autoAf)) {
+          mPendingAfSync = true;
+      } else {
+          mPendingAfSync = false;
+      }
    }
 
    /* Get the FM Power Mode on the FM hardware SoC.
@@ -3421,6 +3536,9 @@ public class FMRadioService extends Service
       if (mReceiver != null)
       {
          Log.d(LOGTAG, "enableAutoAF: " + bEnable);
+         if (bEnable && StationRepository.Companion.getInstance(this).isRdsEnabled()) {
+             mReceiver.registerRdsGroupProcessing(FmReceiver.FM_RX_RDS_GRP_AF_EBL);
+         }
          bCommandSent = mReceiver.enableAFjump(bEnable);
       }
       return bCommandSent;
@@ -3533,12 +3651,39 @@ public class FMRadioService extends Service
        return mCallStatus;
    }
 
+   private void updateTrackedRdsIds(int pi, int pty, int ecc) {
+       if (pi > 0 && pi <= 0xFFFF) {
+           mCurrentPi = pi;
+       }
+       if (pty >= 0 && pty <= 31) {
+           mCurrentPty = pty;
+       }
+       if (ecc > 0 && ecc <= 0xFF) {
+           mCurrentEcc = ecc;
+       }
+       if (mFMRxRDSData != null) {
+           if (mCurrentPi > 0 && (mFMRxRDSData.getPrgmId() <= 0 || mFMRxRDSData.getPrgmId() > 0xFFFF)) {
+               mFMRxRDSData.setPrgmId(mCurrentPi);
+           }
+           if (mCurrentPty >= 0 && mFMRxRDSData.getPrgmType() < 0) {
+               mFMRxRDSData.setPrgmType(mCurrentPty);
+           }
+           if (mCurrentEcc > 0 && mFMRxRDSData.getECountryCode() <= 0) {
+               mFMRxRDSData.setECountryCode(mCurrentEcc);
+           }
+       }
+   }
+
    public void clearStationInfo() {
+       mCurrentPi = 0;
+       mCurrentPty = 0;
+       mCurrentEcc = 0;
        if(mFMRxRDSData != null) {
           mRtPlusSupport = false;
           mFMRxRDSData.setRadioText("");
           mFMRxRDSData.setPrgmId(0);
           mFMRxRDSData.setPrgmType(0);
+          mFMRxRDSData.setECountryCode(0);
           mFMRxRDSData.setPrgmServices("");
           mFMRxRDSData.setERadioText("");
           mFMRxRDSData.setTagValue("", 1);
@@ -3649,12 +3794,13 @@ public class FMRadioService extends Service
          Log.d(LOGTAG, "FmRxEvRadioTuneStatus: Tuned Frequency: " +frequency);
          try
          {
+            boolean freqChanged = (mFreq != frequency);
             mFreq = frequency;
             FmSharedPreferences.setTunedFrequency(frequency);
             mPrefs.Save();
             //Log.d(LOGTAG, "Call mCallbacks.onTuneStatusChanged");
             /* Since the Tuned Status changed, clear out the RDSData cached */
-            if(mReceiver != null) {
+            if (freqChanged && mReceiver != null) {
                clearStationInfo();
             }
             if (isSearchInProgress()) {
@@ -3665,8 +3811,10 @@ public class FMRadioService extends Service
                mCallbacks.onTuneStatusChanged();
             }
             /* Update the frequency in the StatusBar's Notification */
-            startNotification();
-            enableStereo(FmSharedPreferences.getAudioOutputMode());
+            scheduleNotificationUpdate(true);
+            if (freqChanged) {
+                enableStereo(FmSharedPreferences.getAudioOutputMode());
+            }
          }
          catch (RemoteException e)
          {
@@ -3869,7 +4017,10 @@ public class FMRadioService extends Service
                mEventWaitLock.notify();
             }
             /* Update the frequency in the StatusBar's Notification */
-            startNotification();
+            scheduleNotificationUpdate(true);
+            if (mPendingAfSync) {
+                mHandler.post(() -> syncRdsAndAutoAfState());
+            }
          }
          catch (RemoteException e)
          {
@@ -3890,6 +4041,9 @@ public class FMRadioService extends Service
             if(mCallbacks != null)
             {
                mCallbacks.onSearchListComplete();
+            }
+            if (mPendingAfSync) {
+                mHandler.post(() -> syncRdsAndAutoAfState());
             }
          } catch (RemoteException e)
          {
@@ -3917,22 +4071,27 @@ public class FMRadioService extends Service
                {
                   String ps = mFMRxRDSData.getPrgmServices();
                   int pty = mFMRxRDSData.getPrgmType();
-                  int pi = mFMRxRDSData.getPrgmId();
-                  Log.d(LOGTAG, "PI: [" + pi + "]");
-                  Log.d(LOGTAG, "PTY: [" + pty + "]");
+                  int pi = mFMRxRDSData.getPrgmId() & 0xFFFF;
+                  int ecc = mFMRxRDSData.getECountryCode() & 0xFF;
+                  updateTrackedRdsIds(pi, pty, ecc);
+                  int effectivePi = mCurrentPi;
+                  int effectivePty = mCurrentPty;
+                  int effectiveEcc = mCurrentEcc;
+                  Log.d(LOGTAG, "PI: [" + effectivePi + "]");
+                  Log.d(LOGTAG, "PTY: [" + effectivePty + "]");
                   Log.d(LOGTAG, "PS: [" + ps + "]");
                   int freq = mFreq > 0 ? mFreq : FmSharedPreferences.getTunedFrequency();
                   StationRepository.Companion.getInstance(FMRadioService.this)
-                      .updateRdsMetadata(freq, ps, null, pty, pi);
+                      .updateRdsMetadata(freq, ps, null, effectivePty, effectivePi);
                   StationLogoManager.Companion.getInstance(FMRadioService.this)
-                      .autoFetchLogoForRdsIfNeeded(freq, ps);
+                      .autoFetchLogoForRdsIfNeeded(freq, ps, effectivePi, effectiveEcc);
                }
-               if(mCallbacks != null)
+               if(mCallbacks != null && isScreenInteractive())
                {
                   mCallbacks.onProgramServiceChanged();
                }
                if (isFmOn()) {
-                   startNotification();
+                   scheduleRdsNotificationUpdate();
                }
             }
          } catch (RemoteException e)
@@ -3952,20 +4111,30 @@ public class FMRadioService extends Service
                {
                   String rt = mFMRxRDSData.getRadioText();
                   int pty = mFMRxRDSData.getPrgmType();
-                  int pi = mFMRxRDSData.getPrgmId();
-                  Log.d(LOGTAG, "PI: [" + pi + "]");
-                  Log.d(LOGTAG, "PTY: [" + pty + "]");
+                  int pi = mFMRxRDSData.getPrgmId() & 0xFFFF;
+                  int ecc = mFMRxRDSData.getECountryCode() & 0xFF;
+                  int prevPi = mCurrentPi;
+                  updateTrackedRdsIds(pi, pty, ecc);
+                  int effectivePi = mCurrentPi;
+                  int effectivePty = mCurrentPty;
+                  int effectiveEcc = mCurrentEcc;
+                  Log.d(LOGTAG, "PI: [" + effectivePi + "]");
+                  Log.d(LOGTAG, "PTY: [" + effectivePty + "]");
                   Log.d(LOGTAG, "RT: [" + rt + "]");
                   int freq = mFreq > 0 ? mFreq : FmSharedPreferences.getTunedFrequency();
                   StationRepository.Companion.getInstance(FMRadioService.this)
-                      .updateRdsMetadata(freq, null, rt, pty, pi);
+                      .updateRdsMetadata(freq, null, rt, effectivePty, effectivePi);
+                  if (effectivePi > 0 && effectivePi <= 0xFFFF && effectivePi != prevPi) {
+                      StationLogoManager.Companion.getInstance(FMRadioService.this)
+                          .autoFetchLogoForRdsIfNeeded(freq, getProgramService(), effectivePi, effectiveEcc);
+                  }
                }
-               if(mCallbacks != null)
+               if(mCallbacks != null && isScreenInteractive())
                {
                   mCallbacks.onRadioTextChanged();
                }
                if (isFmOn()) {
-                   startNotification();
+                   scheduleRdsNotificationUpdate();
                }
             }
          } catch (RemoteException e)
@@ -3978,7 +4147,29 @@ public class FMRadioService extends Service
       public void FmRxEvRdsAfInfo()
       {
          Log.d(LOGTAG, "FmRxEvRdsAfInfo");
+         if (mReceiver == null) return;
+         byte[] afBuf = readRawRdsBufferSafely();
          mReceiver.getAFInfo();
+         if (afBuf != null && afBuf.length >= 6) {
+             int afPi = (afBuf[4] & 0xFF) | ((afBuf[5] & 0xFF) << 8);
+             if (afPi > 0 && afPi <= 0xFFFF) {
+                 boolean piChanged = (afPi != mCurrentPi);
+                 updateTrackedRdsIds(afPi, -1, 0);
+                 Log.d(LOGTAG, "AF PI: [" + afPi + "]");
+                 int freq = mFreq > 0 ? mFreq : FmSharedPreferences.getTunedFrequency();
+                 StationRepository.Companion.getInstance(FMRadioService.this)
+                     .updateRdsMetadata(freq, null, null, mCurrentPty, mCurrentPi);
+                 StationLogoManager.Companion.getInstance(FMRadioService.this)
+                     .autoFetchLogoForRdsIfNeeded(freq, getProgramService(), mCurrentPi, mCurrentEcc);
+                 if (piChanged && mCallbacks != null && isScreenInteractive()) {
+                     try {
+                         mCallbacks.onProgramServiceChanged();
+                     } catch (RemoteException e) {
+                         e.printStackTrace();
+                     }
+                 }
+             }
+         }
       }
       public void FmRxEvRTPlus()
       {
@@ -4006,7 +4197,7 @@ public class FMRadioService extends Service
          try {
              if (mReceiver != null) {
                 mFMRxRDSData = mReceiver.getERTInfo();
-                if(mCallbacks != null)
+                if(mCallbacks != null && isScreenInteractive())
                    mCallbacks.onExtenRadioTextChanged();
              }
          } catch (RemoteException e) {
@@ -4018,9 +4209,30 @@ public class FMRadioService extends Service
          Log.d(LOGTAG, "FmRxEvECCInfo");
          try {
              if (mReceiver != null) {
+                byte[] eccBuf = readRawRdsBufferSafely();
                 mFMRxRDSData = mReceiver.getECCInfo();
-                if(mCallbacks != null)
+                int ecc = (mFMRxRDSData != null) ? (mFMRxRDSData.getECountryCode() & 0xFF) : 0;
+                int eccPi = 0;
+                int eccPty = -1;
+                if (eccBuf != null && eccBuf.length >= 4 && (eccBuf[0] & 0xFF) >= 4) {
+                    eccPty = eccBuf[1] & 0x1F;
+                    eccPi = ((eccBuf[2] & 0xFF) << 8) | (eccBuf[3] & 0xFF);
+                }
+                boolean changed = (eccPi > 0 && eccPi != mCurrentPi) || (ecc > 0 && ecc != mCurrentEcc);
+                updateTrackedRdsIds(eccPi, eccPty, ecc);
+                if (mCurrentPi > 0 && mCurrentPi <= 0xFFFF) {
+                    int freq = mFreq > 0 ? mFreq : FmSharedPreferences.getTunedFrequency();
+                    StationRepository.Companion.getInstance(FMRadioService.this)
+                        .updateRdsMetadata(freq, null, null, mCurrentPty, mCurrentPi);
+                    StationLogoManager.Companion.getInstance(FMRadioService.this)
+                        .autoFetchLogoForRdsIfNeeded(freq, getProgramService(), mCurrentPi, mCurrentEcc);
+                }
+                if (mCallbacks != null && isScreenInteractive()) {
                    mCallbacks.onExtenCountryCodeChanged();
+                   if (changed) {
+                       mCallbacks.onProgramServiceChanged();
+                   }
+                }
              }
          } catch (RemoteException e) {
              e.printStackTrace();
@@ -4073,12 +4285,10 @@ public class FMRadioService extends Service
    }
    public int getRssi() {
       if (mReceiver != null) {
-          mEventReceived = false;
-          int rssi = mReceiver.getRssi();
-          waitForFWEvent();
-          return rssi;
-      } else
+          return mReceiver.getRssi();
+      } else {
           return Integer.MAX_VALUE;
+      }
    }
    public int getIoC() {
       if (mReceiver != null)

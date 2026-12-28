@@ -122,7 +122,7 @@ fun SettingsBottomSheet(
             SettingsSwitchRow(
                 icon = Icons.Rounded.AutoAwesome,
                 title = "Auto-fetch station logos",
-                subtitle = "Automatically look up logos online from RDS",
+                subtitle = "Match logos online by RDS PI code (with PS fallback)",
                 checked = uiState.autoFetchLogos,
                 onCheckedChange = onToggleAutoFetchLogos,
             )

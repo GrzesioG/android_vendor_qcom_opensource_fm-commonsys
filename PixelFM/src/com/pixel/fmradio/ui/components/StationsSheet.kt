@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -250,6 +251,7 @@ fun StationsBottomSheet(
     onToggleFavorite: (Int) -> Unit,
     onRenameStation: (Int, String) -> Unit,
     onEditLogo: (RadioStation) -> Unit,
+    onResetLogo: (Int) -> Unit,
     onDeleteStation: (Int) -> Unit,
     onScanAll: () -> Unit,
     onScanByPty: (Int) -> Unit,
@@ -380,6 +382,7 @@ fun StationsBottomSheet(
                             onToggleFavorite = { onToggleFavorite(station.frequencyKhz) },
                             onRename = { renameTarget = station },
                             onEditLogo = { onEditLogo(station) },
+                            onResetLogo = { onResetLogo(station.frequencyKhz) },
                             onDelete = { onDeleteStation(station.frequencyKhz) },
                         )
                     }
@@ -469,6 +472,7 @@ private fun StationListItem(
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
     onEditLogo: () -> Unit,
+    onResetLogo: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -584,6 +588,16 @@ private fun StationListItem(
                             onEditLogo()
                         },
                     )
+                    if (station.logoPath != null || station.isCustomLogo || station.lastLogoQuery.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Reset logo") },
+                            leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onResetLogo()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Rename") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, null) },

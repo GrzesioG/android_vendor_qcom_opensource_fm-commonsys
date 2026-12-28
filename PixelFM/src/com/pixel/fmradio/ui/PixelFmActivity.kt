@@ -118,7 +118,12 @@ class PixelFmActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        viewModel.syncFromService()
+        viewModel.setUiActive(true)
+    }
+
+    override fun onStop() {
+        viewModel.setUiActive(false)
+        super.onStop()
     }
 }
 
@@ -189,7 +194,6 @@ private fun PixelFmScreen(
                         Text(
                             text = "Pixel FM",
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
                         )
                         LiveStatusBadge(
                             isFmOn = uiState.isFmOn,
@@ -378,24 +382,29 @@ private fun PixelFmScreen(
             value = logoManager.getLogoBitmap(target.frequencyKhz)
         }
         val latestStation = uiState.stations.find { it.frequencyKhz == target.frequencyKhz } ?: target
+        val isTunedTarget = target.frequencyKhz == uiState.tunedFrequencyKhz
+        val targetPi = if (latestStation.pi != 0) latestStation.pi else if (isTunedTarget) uiState.rdsInfo.programId else 0
+        val targetEcc = if (isTunedTarget) uiState.rdsInfo.extendedCountryCode else 0
 
         StationLogoBottomSheet(
             stationFreqKhz = target.frequencyKhz,
             stationName = latestStation.displayName,
             rdsPs = latestStation.rdsPs.ifBlank {
-                if (target.frequencyKhz == uiState.tunedFrequencyKhz) uiState.rdsInfo.programService else ""
+                if (isTunedTarget) uiState.rdsInfo.programService else ""
             },
+            rdsPi = targetPi,
             currentLogoBitmap = targetBitmap,
+            hasSavedLogo = latestStation.logoPath != null || latestStation.isCustomLogo || latestStation.lastLogoQuery.isNotEmpty(),
             autoFetchEnabled = uiState.autoFetchLogos,
             searchResults = logoSearchResults,
             isSearching = isSearchingLogos,
             onToggleAutoFetch = { viewModel.setAutoFetchLogos(it) },
             onUploadUri = { uri -> viewModel.uploadLogoFromUri(target.frequencyKhz, uri) },
-            onSearchQuery = { q -> viewModel.searchLogosOnInternet(q) },
+            onSearchQuery = { q -> viewModel.searchLogosOnInternet(q, target.frequencyKhz, targetPi, targetEcc) },
             onSelectSearchResult = { result, q ->
                 viewModel.applySearchedLogo(target.frequencyKhz, result, q)
             },
-            onRemoveLogo = { viewModel.clearStationLogo(target.frequencyKhz) },
+            onResetLogo = { viewModel.clearStationLogo(target.frequencyKhz) },
             onDismiss = { logoTargetStation = null },
         )
     }
@@ -410,6 +419,7 @@ private fun PixelFmScreen(
             onToggleFavorite = { freq -> viewModel.toggleFavorite(freq) },
             onRenameStation = { freq, name -> viewModel.renameStation(freq, name) },
             onEditLogo = { station -> logoTargetStation = station },
+            onResetLogo = { freq -> viewModel.clearStationLogo(freq) },
             onDeleteStation = { freq -> viewModel.deleteStation(freq) },
             onScanAll = { viewModel.scanStations(0) },
             onScanByPty = { pty -> viewModel.scanStations(pty) },
@@ -498,6 +508,12 @@ private fun LiveStatusBadge(
         animationSpec = tween(250),
         label = "statusBg",
     )
+    val contentColor = when {
+        !isAntennaAvailable -> MaterialTheme.colorScheme.onErrorContainer
+        isPlaying -> MaterialTheme.colorScheme.onPrimaryContainer
+        isFmOn -> MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     val label = when {
         !isAntennaAvailable -> "NO ANTENNA"
         isPlaying -> "LIVE"
@@ -512,8 +528,8 @@ private fun LiveStatusBadge(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
         )
     }
@@ -531,10 +547,9 @@ private fun StationHeroCard(
     val isFavorite = station?.isFavorite == true
     val freqText = RadioStation.formatFrequency(uiState.tunedFrequencyKhz)
     val stationTitle = when {
-        station != null && station.customName.isNotBlank() -> station.customName
-        uiState.rdsInfo.programService.isNotBlank() -> uiState.rdsInfo.programService
-        station != null && station.rdsPs.isNotBlank() -> station.rdsPs
-        else -> "FM Radio"
+        station != null && station.customName.isNotBlank() -> station.customName.trim()
+        uiState.isFmOn && uiState.rdsEnabled -> uiState.rdsInfo.programService.trim()
+        else -> ""
     }
 
     Surface(

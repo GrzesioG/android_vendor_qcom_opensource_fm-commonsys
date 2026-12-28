@@ -31,9 +31,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,7 +77,9 @@ fun StationLogoBottomSheet(
     stationFreqKhz: Int,
     stationName: String,
     rdsPs: String,
+    rdsPi: Int = 0,
     currentLogoBitmap: Bitmap?,
+    hasSavedLogo: Boolean = currentLogoBitmap != null,
     autoFetchEnabled: Boolean,
     searchResults: List<LogoSearchResult>,
     isSearching: Boolean,
@@ -85,7 +87,7 @@ fun StationLogoBottomSheet(
     onUploadUri: (Uri) -> Unit,
     onSearchQuery: (String) -> Unit,
     onSelectSearchResult: (LogoSearchResult, String) -> Unit,
-    onRemoveLogo: () -> Unit,
+    onResetLogo: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -105,9 +107,12 @@ fun StationLogoBottomSheet(
         }
     }
 
-    LaunchedEffect(stationFreqKhz) {
-        if (initialQuery.isNotBlank() && searchResults.isEmpty()) {
-            onSearchQuery(initialQuery)
+    val validPi = rdsPi in 1..0xFFFF
+    val piHex = if (validPi) String.format(java.util.Locale.US, "%04X", rdsPi) else ""
+
+    LaunchedEffect(stationFreqKhz, rdsPi) {
+        if ((validPi || initialQuery.isNotBlank()) && searchResults.isEmpty()) {
+            onSearchQuery(initialQuery.ifBlank { piHex })
         }
     }
 
@@ -160,26 +165,25 @@ fun StationLogoBottomSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "$stationName • ${RadioStation.formatFrequency(stationFreqKhz)} MHz",
+                        text = buildString {
+                            append(stationName)
+                            append(" • ")
+                            append(RadioStation.formatFrequency(stationFreqKhz))
+                            append(" MHz")
+                            if (piHex.isNotEmpty()) {
+                                append(" • PI ")
+                                append(piHex)
+                            }
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-
-                if (currentLogoBitmap != null) {
-                    IconButton(onClick = onRemoveLogo) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Remove logo",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
             }
 
-            // Upload from device & Auto-fetch toggle
+            // Upload from device & Reset station logo
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -200,6 +204,22 @@ fun StationLogoBottomSheet(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text("Upload image")
+                }
+
+                if (currentLogoBitmap != null || hasSavedLogo) {
+                    OutlinedButton(
+                        onClick = onResetLogo,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reset logo")
+                    }
                 }
             }
 
@@ -227,12 +247,12 @@ fun StationLogoBottomSheet(
                         )
                         Column {
                             Text(
-                                text = "Auto-update from RDS",
+                                text = "Auto-update via RDS PI code",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "Automatically find logos when RDS PS arrives",
+                                text = "Matches station logos by RDS PI code first, then PS name",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -254,22 +274,22 @@ fun StationLogoBottomSheet(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search station logo online (e.g. BBC R1)") },
+                    placeholder = { Text("Station name or 4-hex PI code (e.g. 3F44)") },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
                         onSearch = {
-                            if (query.isNotBlank()) onSearchQuery(query)
+                            if (query.isNotBlank() || validPi) onSearchQuery(query)
                         }
                     ),
                     modifier = Modifier.weight(1f),
                 )
                 Button(
                     onClick = {
-                        if (query.isNotBlank()) onSearchQuery(query)
+                        if (query.isNotBlank() || validPi) onSearchQuery(query)
                     },
-                    enabled = query.isNotBlank() && !isSearching,
+                    enabled = (query.isNotBlank() || validPi) && !isSearching,
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 ) {

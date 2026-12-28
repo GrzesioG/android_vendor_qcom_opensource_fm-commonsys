@@ -8,7 +8,11 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -16,22 +20,24 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.DeviceFontFamilyName
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.WindowCompat
+import com.pixel.fmradio.R
 import com.pixel.fmradio.data.StationPaletteColors
 
 private val FallbackDarkColorScheme = darkColorScheme(
@@ -105,23 +111,20 @@ object SystemFontResolver {
                 headline == "google-sans-flex"
 
         return SystemFontConfig(
-            headlineFamily = headline,
-            headlineMediumFamily = headlineMedium,
-            bodyFamily = body,
-            bodyMediumFamily = bodyMedium,
+            headlineFamily = "google-sans-flex",
+            headlineMediumFamily = "google-sans-flex",
+            bodyFamily = "google-sans-flex",
+            bodyMediumFamily = "google-sans-flex",
             headlineFeatureSettings = features,
-            useGoogleSansFlex = useGoogleSansFlex,
+            useGoogleSansFlex = true,
         )
     }
 
     fun createPlatformTypeface(context: Context, headline: Boolean, style: Int): Typeface {
-        val config = resolve(context)
-        val familyName = when {
-            config.useGoogleSansFlex -> "google-sans-flex"
-            headline -> config.headlineFamily
-            else -> config.bodyFamily
-        }
-        return Typeface.create(familyName, style)
+        val base = runCatching {
+            ResourcesCompat.getFont(context, R.font.google_sans_flex)
+        }.getOrNull() ?: Typeface.create("google-sans-flex", Typeface.NORMAL)
+        return if (style == Typeface.NORMAL) base else Typeface.create(base, style)
     }
 
     private fun getSystemString(context: Context, name: String, fallback: String): String {
@@ -135,241 +138,168 @@ object SystemFontResolver {
 }
 
 @OptIn(ExperimentalTextApi::class)
-private fun buildDeviceFontFamily(
-    regularName: String,
-    mediumName: String,
-    variableEmphasizedName: String? = null,
-    variableBaselineName: String? = null,
-    useGoogleSansFlex: Boolean = false,
-): FontFamily {
-    if (useGoogleSansFlex) {
-        val primaryVar = variableEmphasizedName ?: variableBaselineName ?: "google-sans-flex"
-        val gsfFlex = DeviceFontFamilyName("google-sans-flex")
-        val sysRegular = DeviceFontFamilyName(regularName)
-        return FontFamily(
-            Font(DeviceFontFamilyName(primaryVar), weight = FontWeight.Medium),
-            Font(DeviceFontFamilyName(variableBaselineName ?: "google-sans-flex"), weight = FontWeight.Normal),
-            Font(gsfFlex, weight = FontWeight.SemiBold),
-            Font(gsfFlex, weight = FontWeight.Bold),
-            Font(sysRegular, weight = FontWeight.Normal),
+private fun googleSansFlexFont(
+    weight: FontWeight,
+    axisWeight: Int,
+    opticalSize: Float? = null,
+): Font =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val settings = buildList {
+            add(FontVariation.weight(axisWeight))
+            add(FontVariation.Setting("ROND", 100f))
+            if (opticalSize != null) {
+                add(FontVariation.Setting("opsz", opticalSize))
+            }
+        }.toTypedArray()
+        Font(
+            resId = R.font.google_sans_flex_var,
+            weight = weight,
+            variationSettings = FontVariation.Settings(*settings),
         )
+    } else {
+        Font(resId = R.font.google_sans_flex_var, weight = weight)
     }
 
-    val reg = DeviceFontFamilyName(regularName)
-    val med = DeviceFontFamilyName(mediumName)
-    return FontFamily(
-        Font(reg, weight = FontWeight.Normal),
-        Font(med, weight = FontWeight.Medium),
-        Font(med, weight = FontWeight.SemiBold),
-        Font(med, weight = FontWeight.Bold),
-    )
-}
+private fun buildGoogleSansFlexFamily(opticalSize: Float? = null): FontFamily = FontFamily(
+    googleSansFlexFont(FontWeight.Light, 450, opticalSize),
+    googleSansFlexFont(FontWeight.Normal, 500, opticalSize),
+    googleSansFlexFont(FontWeight.Medium, 580, opticalSize),
+    googleSansFlexFont(FontWeight.SemiBold, 640, opticalSize),
+    googleSansFlexFont(FontWeight.Bold, 700, opticalSize),
+    googleSansFlexFont(FontWeight.ExtraBold, 760, opticalSize),
+)
 
+val GoogleSansFlexFontFamily = buildGoogleSansFlexFamily()
+val GoogleSansFlexDisplayFontFamily = buildGoogleSansFlexFamily(opticalSize = 52f)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun createPixelFmTypography(context: Context): Typography {
-    val cfg = SystemFontResolver.resolve(context)
-
-    val displayLargeFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-display-large-emphasized",
-        variableBaselineName = "variable-display-large",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val displayLargeStyle = TextStyle(
+        fontFamily = GoogleSansFlexDisplayFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 54.sp,
+        lineHeight = 60.sp,
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = "tnum",
     )
-    val displayMediumFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-display-medium-emphasized",
-        variableBaselineName = "variable-display-medium",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val displayMediumStyle = TextStyle(
+        fontFamily = GoogleSansFlexDisplayFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 42.sp,
+        lineHeight = 48.sp,
     )
-    val displaySmallFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-display-small-emphasized",
-        variableBaselineName = "variable-display-small",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val displaySmallStyle = TextStyle(
+        fontFamily = GoogleSansFlexDisplayFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
     )
-    val headlineLargeFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-headline-large-emphasized",
-        variableBaselineName = "variable-headline-large",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val headlineLargeStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 32.sp,
+        lineHeight = 40.sp,
     )
-    val headlineMediumFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-headline-medium-emphasized",
-        variableBaselineName = "variable-headline-medium",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val headlineMediumStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
     )
-    val headlineSmallFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-headline-small-emphasized",
-        variableBaselineName = "variable-headline-small",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val headlineSmallStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
     )
-    val titleLargeFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableEmphasizedName = "variable-title-large-emphasized",
-        variableBaselineName = "variable-title-large",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val titleLargeStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
     )
-    val titleMediumFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableBaselineName = "variable-title-medium",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val titleMediumStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
     )
-    val titleSmallFont = buildDeviceFontFamily(
-        regularName = cfg.headlineFamily,
-        mediumName = cfg.headlineMediumFamily,
-        variableBaselineName = "variable-title-small",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val titleSmallStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     )
-    val bodyLargeFont = buildDeviceFontFamily(
-        regularName = cfg.bodyFamily,
-        mediumName = cfg.bodyMediumFamily,
-        variableBaselineName = "variable-body-large",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val bodyLargeStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
     )
-    val bodyMediumFont = buildDeviceFontFamily(
-        regularName = cfg.bodyFamily,
-        mediumName = cfg.bodyMediumFamily,
-        variableBaselineName = "variable-body-medium",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val bodyMediumStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     )
-    val bodySmallFont = buildDeviceFontFamily(
-        regularName = cfg.bodyFamily,
-        mediumName = cfg.bodyMediumFamily,
-        variableBaselineName = "variable-body-small",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val bodySmallStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
     )
-    val labelLargeFont = buildDeviceFontFamily(
-        regularName = cfg.bodyFamily,
-        mediumName = cfg.bodyMediumFamily,
-        variableBaselineName = "variable-label-large",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val labelLargeStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     )
-    val labelMediumFont = buildDeviceFontFamily(
-        regularName = cfg.bodyFamily,
-        mediumName = cfg.bodyMediumFamily,
-        variableBaselineName = "variable-label-medium",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val labelMediumStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.4.sp,
     )
-    val labelSmallFont = buildDeviceFontFamily(
-        regularName = cfg.bodyFamily,
-        mediumName = cfg.bodyMediumFamily,
-        variableBaselineName = "variable-label-small",
-        useGoogleSansFlex = cfg.useGoogleSansFlex,
+    val labelSmallStyle = TextStyle(
+        fontFamily = GoogleSansFlexFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.4.sp,
     )
-
-    val headlineFeatures = cfg.headlineFeatureSettings.takeIf { it.isNotBlank() }
-    val tabularHeadlineFeatures = if (headlineFeatures != null) "$headlineFeatures, tnum" else "tnum"
 
     return Typography(
-        displayLarge = TextStyle(
-            fontFamily = displayLargeFont,
-            fontWeight = FontWeight.Bold,
-            fontSize = 54.sp,
-            lineHeight = 60.sp,
-            letterSpacing = (-1.5).sp,
-            fontFeatureSettings = tabularHeadlineFeatures,
-        ),
-        displayMedium = TextStyle(
-            fontFamily = displayMediumFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 42.sp,
-            lineHeight = 48.sp,
-            fontFeatureSettings = headlineFeatures,
-        ),
-        displaySmall = TextStyle(
-            fontFamily = displaySmallFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 34.sp,
-            lineHeight = 40.sp,
-            fontFeatureSettings = headlineFeatures,
-        ),
-        headlineLarge = TextStyle(
-            fontFamily = headlineLargeFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 32.sp,
-            lineHeight = 40.sp,
-            fontFeatureSettings = headlineFeatures,
-        ),
-        headlineMedium = TextStyle(
-            fontFamily = headlineMediumFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 26.sp,
-            lineHeight = 32.sp,
-            fontFeatureSettings = headlineFeatures,
-        ),
-        headlineSmall = TextStyle(
-            fontFamily = headlineSmallFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 24.sp,
-            lineHeight = 30.sp,
-            fontFeatureSettings = headlineFeatures,
-        ),
-        titleLarge = TextStyle(
-            fontFamily = titleLargeFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 20.sp,
-            lineHeight = 26.sp,
-            fontFeatureSettings = headlineFeatures,
-        ),
-        titleMedium = TextStyle(
-            fontFamily = titleMediumFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 16.sp,
-            lineHeight = 22.sp,
-        ),
-        titleSmall = TextStyle(
-            fontFamily = titleSmallFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-        ),
-        bodyLarge = TextStyle(
-            fontFamily = bodyLargeFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-        ),
-        bodyMedium = TextStyle(
-            fontFamily = bodyMediumFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-        ),
-        bodySmall = TextStyle(
-            fontFamily = bodySmallFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-        ),
-        labelLarge = TextStyle(
-            fontFamily = labelLargeFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-        ),
-        labelMedium = TextStyle(
-            fontFamily = labelMediumFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            letterSpacing = 0.4.sp,
-        ),
-        labelSmall = TextStyle(
-            fontFamily = labelSmallFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            letterSpacing = 0.4.sp,
-        ),
+        displayLarge = displayLargeStyle,
+        displayMedium = displayMediumStyle,
+        displaySmall = displaySmallStyle,
+        headlineLarge = headlineLargeStyle,
+        headlineMedium = headlineMediumStyle,
+        headlineSmall = headlineSmallStyle,
+        titleLarge = titleLargeStyle,
+        titleMedium = titleMediumStyle,
+        titleSmall = titleSmallStyle,
+        bodyLarge = bodyLargeStyle,
+        bodyMedium = bodyMediumStyle,
+        bodySmall = bodySmallStyle,
+        labelLarge = labelLargeStyle,
+        labelMedium = labelMediumStyle,
+        labelSmall = labelSmallStyle,
+        displayLargeEmphasized = displayLargeStyle.copy(fontWeight = FontWeight.Bold),
+        displayMediumEmphasized = displayMediumStyle.copy(fontWeight = FontWeight.SemiBold),
+        displaySmallEmphasized = displaySmallStyle.copy(fontWeight = FontWeight.SemiBold),
+        headlineLargeEmphasized = headlineLargeStyle.copy(fontWeight = FontWeight.Bold),
+        headlineMediumEmphasized = headlineMediumStyle.copy(fontWeight = FontWeight.Bold),
+        headlineSmallEmphasized = headlineSmallStyle.copy(fontWeight = FontWeight.Bold),
+        titleLargeEmphasized = titleLargeStyle.copy(fontWeight = FontWeight.Bold),
+        titleMediumEmphasized = titleMediumStyle.copy(fontWeight = FontWeight.SemiBold),
+        titleSmallEmphasized = titleSmallStyle.copy(fontWeight = FontWeight.SemiBold),
+        bodyLargeEmphasized = bodyLargeStyle.copy(fontWeight = FontWeight.Medium),
+        bodyMediumEmphasized = bodyMediumStyle.copy(fontWeight = FontWeight.Medium),
+        bodySmallEmphasized = bodySmallStyle.copy(fontWeight = FontWeight.Medium),
+        labelLargeEmphasized = labelLargeStyle.copy(fontWeight = FontWeight.SemiBold),
+        labelMediumEmphasized = labelMediumStyle.copy(fontWeight = FontWeight.SemiBold),
+        labelSmallEmphasized = labelSmallStyle.copy(fontWeight = FontWeight.SemiBold),
     )
 }
 
@@ -379,6 +309,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PixelFmTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -389,32 +320,17 @@ fun PixelFmTheme(
     val configuration = LocalConfiguration.current
     val typography = remember(context, configuration) { createPixelFmTypography(context) }
 
-    val baseScheme: ColorScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        try {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        } catch (_: Exception) {
+    // Always preserve the system's Material Expressive 3 dynamic accent palette
+    val colorScheme: ColorScheme = remember(context, configuration, darkTheme) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } catch (_: Exception) {
+                if (darkTheme) FallbackDarkColorScheme else FallbackLightColorScheme
+            }
+        } else {
             if (darkTheme) FallbackDarkColorScheme else FallbackLightColorScheme
         }
-    } else {
-        if (darkTheme) FallbackDarkColorScheme else FallbackLightColorScheme
-    }
-
-    val colorScheme = if (artworkPalette != null) {
-        val artPrimary = Color(artworkPalette.primaryColor)
-        val artSecondary = Color(artworkPalette.secondaryColor)
-        if (darkTheme) {
-            baseScheme.copy(
-                primaryContainer = lerp(baseScheme.primaryContainer, artPrimary, 0.35f),
-                secondaryContainer = lerp(baseScheme.secondaryContainer, artSecondary, 0.28f),
-            )
-        } else {
-            baseScheme.copy(
-                primaryContainer = lerp(baseScheme.primaryContainer, artPrimary, 0.22f),
-                secondaryContainer = lerp(baseScheme.secondaryContainer, artSecondary, 0.18f),
-            )
-        }
-    } else {
-        baseScheme
     }
 
     val view = LocalView.current
@@ -431,10 +347,18 @@ fun PixelFmTheme(
         }
     }
 
-    MaterialTheme(
+    MaterialExpressiveTheme(
         colorScheme = colorScheme,
+        motionScheme = MotionScheme.expressive(),
         typography = typography,
         shapes = PixelFmShapes,
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(
+            LocalTextStyle provides LocalTextStyle.current.copy(
+                fontFamily = GoogleSansFlexFontFamily,
+                fontWeight = FontWeight.Normal,
+            ),
+            content = content,
+        )
+    }
 }

@@ -83,8 +83,6 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
         override fun onEnabled() {
             viewModelScope.launch(Dispatchers.Main) {
                 syncFromService()
-                val tuned = FmSharedPreferences.getTunedFrequency()
-                tuneFrequency(tuned)
             }
         }
 
@@ -271,13 +269,31 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isServiceConnected = true) }
             syncFromService()
             refreshRdsFromService()
-            startStatusPolling()
+            if (isUiActive) {
+                startStatusPolling()
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
             statusPollJob?.cancel()
             _uiState.update { it.copy(isServiceConnected = false) }
+        }
+    }
+
+    private var isUiActive: Boolean = false
+
+    fun setUiActive(active: Boolean) {
+        isUiActive = active
+        if (active) {
+            syncFromService()
+            refreshRdsFromService()
+            if (service != null) {
+                startStatusPolling()
+            }
+        } else {
+            statusPollJob?.cancel()
+            statusPollJob = null
         }
     }
 
@@ -312,7 +328,7 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
         statusPollJob?.cancel()
         statusPollJob = viewModelScope.launch(Dispatchers.IO) {
             while (true) {
-                delay(2000L)
+                delay(5000L)
                 val svc = service ?: continue
                 try {
                     val fmOn = svc.isFmOn
@@ -324,28 +340,44 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
                     val recording = svc.isFmRecordingOn
                     val recStart = if (recording) svc.recordingStartTime else 0L
                     val sleepActive = svc.isSleepTimerActive
-                    val rssi = if (fmOn) svc.rssi else 0
                     val freq = svc.tunedFrequency
                     _uiState.update { state ->
+                        val nextFreq = if (freq > 0) freq else state.tunedFrequencyKhz
                         val sleepTarget = if (sleepActive) state.sleepTimerTargetMs else 0L
-                        state.copy(
-                            isFmOn = fmOn,
-                            isPlaying = fmOn && !muted,
-                            isMuted = muted,
-                            isSpeakerOn = speaker,
-                            isA2dpConnected = a2dp,
-                            isAntennaAvailable = antenna,
-                            isWiredHeadsetAvailable = headset,
-                            isRecording = recording,
-                            recordingStartTimeMs = recStart,
-                            isSleepTimerActive = sleepActive,
-                            sleepTimerTargetMs = sleepTarget,
-                            rssi = if (rssi == Int.MAX_VALUE) state.rssi else rssi,
-                            tunedFrequencyKhz = if (freq > 0) freq else state.tunedFrequencyKhz,
-                            currentStation = repository.getStation(
-                                if (freq > 0) freq else state.tunedFrequencyKhz
-                            ),
-                        )
+                        val nextPlaying = fmOn && !muted
+                        val nextStation = repository.getStation(nextFreq)
+                        if (state.isFmOn == fmOn &&
+                            state.isPlaying == nextPlaying &&
+                            state.isMuted == muted &&
+                            state.isSpeakerOn == speaker &&
+                            state.isA2dpConnected == a2dp &&
+                            state.isAntennaAvailable == antenna &&
+                            state.isWiredHeadsetAvailable == headset &&
+                            state.isRecording == recording &&
+                            state.recordingStartTimeMs == recStart &&
+                            state.isSleepTimerActive == sleepActive &&
+                            state.sleepTimerTargetMs == sleepTarget &&
+                            state.tunedFrequencyKhz == nextFreq &&
+                            state.currentStation == nextStation
+                        ) {
+                            state
+                        } else {
+                            state.copy(
+                                isFmOn = fmOn,
+                                isPlaying = nextPlaying,
+                                isMuted = muted,
+                                isSpeakerOn = speaker,
+                                isA2dpConnected = a2dp,
+                                isAntennaAvailable = antenna,
+                                isWiredHeadsetAvailable = headset,
+                                isRecording = recording,
+                                recordingStartTimeMs = recStart,
+                                isSleepTimerActive = sleepActive,
+                                sleepTimerTargetMs = sleepTarget,
+                                tunedFrequencyKhz = nextFreq,
+                                currentStation = nextStation,
+                            )
+                        }
                     }
                 } catch (_: RemoteException) {
                 }
@@ -407,19 +439,19 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
                 val ps = svc.programService.orEmpty().trim()
                 val rt = svc.radioText.orEmpty().trim()
                 val ert = svc.extenRadioText.orEmpty().trim()
-                val pty = svc.programType
-                val pi = svc.programID
-                val ecc = svc.extenCountryCode
+                val pty = svc.programType.let { if (it in 0..31) it else 0 }
+                val pi = svc.programID.let { if (it in 1..0xFFFF) it else 0 }
+                val ecc = svc.extenCountryCode.let { if (it in 1..0xFF) it else 0 }
                 val ptyLabel = if (pty > 0) PresetStation.parsePTY(pty).trim() else ""
-                val callSign = if (pi != 0) PresetStation.parsePI(pi).trim() else ""
+                val callSign = if (pi in 1..0xFFFF) PresetStation.parsePI(pi).trim() else ""
                 val tags = collectRtPlusTags()
                 val freq = _uiState.value.tunedFrequencyKhz
 
-                if (ps.isNotEmpty() || rt.isNotEmpty()) {
+                if (ps.isNotEmpty() || rt.isNotEmpty() || pi in 1..0xFFFF) {
                     repository.updateRdsMetadata(freq, ps, rt, pty, pi)
                 }
-                if (ps.isNotEmpty()) {
-                    logoManager.autoFetchLogoForRdsIfNeeded(freq, ps)
+                if (ps.isNotEmpty() || pi in 1..0xFFFF) {
+                    logoManager.autoFetchLogoForRdsIfNeeded(freq, ps, pi, ecc)
                 }
 
                 _uiState.update { state ->
@@ -430,9 +462,9 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
                             extendedRadioText = ert,
                             programType = pty,
                             programTypeLabel = ptyLabel,
-                            programId = pi,
-                            callSign = callSign,
-                            extendedCountryCode = ecc,
+                            programId = if (pi in 1..0xFFFF) pi else state.rdsInfo.programId,
+                            callSign = callSign.ifEmpty { state.rdsInfo.callSign },
+                            extendedCountryCode = if (ecc in 1..0xFF) ecc else state.rdsInfo.extendedCountryCode,
                             rtPlusTags = tags,
                         )
                     )
@@ -715,10 +747,14 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun searchLogosOnInternet(query: String) {
+    fun searchLogosOnInternet(query: String, freqKhz: Int = 0, pi: Int = 0, ecc: Int = 0) {
         viewModelScope.launch {
             _isSearchingLogos.value = true
-            _logoSearchResults.value = logoManager.searchLogosOnInternet(query)
+            _logoSearchResults.value = if (pi in 1..0xFFFF || freqKhz > 0) {
+                logoManager.searchLogosForStation(freqKhz, query, pi, ecc)
+            } else {
+                logoManager.searchLogosOnInternet(query)
+            }
             _isSearchingLogos.value = false
         }
     }
@@ -748,6 +784,7 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
         if (freqKhz == _uiState.value.tunedFrequencyKhz) {
             refreshCurrentLogoBitmap(freqKhz)
         }
+        _uiState.update { it.copy(statusMessage = "Station logo reset") }
         notifyServiceMetadataChanged()
     }
 
@@ -886,9 +923,11 @@ class PixelFmViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(autoFetchLogos = enabled) }
         if (enabled) {
             val ps = _uiState.value.rdsInfo.programService
+            val pi = _uiState.value.rdsInfo.programId
+            val ecc = _uiState.value.rdsInfo.extendedCountryCode
             val freq = _uiState.value.tunedFrequencyKhz
-            if (ps.isNotBlank()) {
-                logoManager.autoFetchLogoForRdsIfNeeded(freq, ps)
+            if (ps.isNotBlank() || pi != 0) {
+                logoManager.autoFetchLogoForRdsIfNeeded(freq, ps, pi, ecc)
             }
         }
     }

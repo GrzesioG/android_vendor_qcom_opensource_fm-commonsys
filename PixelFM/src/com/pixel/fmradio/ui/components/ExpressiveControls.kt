@@ -227,7 +227,7 @@ fun QuickActionPills(
         while (isRecording || isSleepTimerActive) {
             nowElapsed = android.os.SystemClock.elapsedRealtime()
             nowWall = System.currentTimeMillis()
-            delay(1000L)
+            delay(if (isRecording) 1000L else 15_000L)
         }
     }
 

@@ -141,6 +141,7 @@ public class FmSharedPreferences
    private static final String PREF_LAST_TUNED_FREQUENCY = "last_frequency";
    private static final String LAST_RECORD_DURATION = "last_record_duration";
    private static String  LAST_AF_JUMP_VALUE = "last_af_jump_value";
+   private static final String AF_DEFAULT_MIGRATED_KEY = "af_default_off_v2";
    private static final String AUDIO_OUTPUT_MODE = "audio_output_mode";
    private static Map<String, String> mNameMap = new HashMap<String, String>();
    private static List<PresetList> mListOfPlists = new ArrayList<PresetList>();
@@ -168,7 +169,7 @@ public class FmSharedPreferences
     * Stereo signal
     */
    private static boolean mAudioOutputMode = true;
-   private static boolean mAFAutoSwitch = true;
+   private static boolean mAFAutoSwitch = false;
    private static int mRecordDuration = 0;
    private static int mLastAudioMode = -1;
 
@@ -456,7 +457,15 @@ public class FmSharedPreferences
       SharedPreferences sp = mContext.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE);
       mTunedFrequency = sp.getInt(PREF_LAST_TUNED_FREQUENCY, DEFAULT_NO_FREQUENCY);
       mRecordDuration = sp.getInt(LAST_RECORD_DURATION, RECORD_DUR_INDEX_0_VAL);
-      mAFAutoSwitch = sp.getBoolean(LAST_AF_JUMP_VALUE, true);
+      if (!sp.getBoolean(AF_DEFAULT_MIGRATED_KEY, false)) {
+         mAFAutoSwitch = false;
+         sp.edit()
+             .putBoolean(AF_DEFAULT_MIGRATED_KEY, true)
+             .putBoolean(LAST_AF_JUMP_VALUE, false)
+             .apply();
+      } else {
+         mAFAutoSwitch = sp.getBoolean(LAST_AF_JUMP_VALUE, false);
+      }
       mAudioOutputMode = sp.getBoolean(AUDIO_OUTPUT_MODE, true);
 
       if(sp.getInt(FMCONFIG_COUNTRY, 0) == REGIONAL_BAND_USER_DEFINED) {
@@ -581,6 +590,7 @@ public class FmSharedPreferences
    public static void SetDefaults() {
       mListIndex = 0;
       mListOfPlists.clear();
+      mAFAutoSwitch = false;
       if (Locale.getDefault().equals(Locale.CHINA)){
           setCountry(REGIONAL_BAND_CHINA);
           //Others set north America.

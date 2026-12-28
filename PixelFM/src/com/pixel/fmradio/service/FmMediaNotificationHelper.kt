@@ -11,6 +11,9 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.TypefaceSpan
 import com.pixel.fmradio.FMRadioService
 import com.pixel.fmradio.PresetStation
 import com.pixel.fmradio.R
@@ -18,6 +21,7 @@ import com.pixel.fmradio.data.RadioStation
 import com.pixel.fmradio.data.StationLogoManager
 import com.pixel.fmradio.data.StationRepository
 import com.pixel.fmradio.ui.PixelFmActivity
+import java.io.File
 
 class FmMediaNotificationHelper(private val service: Context) {
 
@@ -33,6 +37,25 @@ class FmMediaNotificationHelper(private val service: Context) {
 
     private val notificationManager =
         service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private data class NotificationKey(
+        val freqKhz: Int,
+        val isFmOn: Boolean,
+        val isPlaying: Boolean,
+        val isSpeakerOn: Boolean,
+        val isFavorite: Boolean,
+        val title: String,
+        val subtitle: String,
+        val logoKey: String,
+    )
+
+    private var lastNotificationKey: NotificationKey? = null
+    private var lastNotification: Notification? = null
+
+    fun resetCache() {
+        lastNotificationKey = null
+        lastNotification = null
+    }
 
     fun ensureChannel() {
         val channel = NotificationChannel(
@@ -89,20 +112,47 @@ class FmMediaNotificationHelper(private val service: Context) {
             else -> service.getString(R.string.fm_off)
         }
 
-        // Station image (logo) as full-bleed notification background, or clean default background
-        val backgroundArtwork: Bitmap = logoManager.getNotificationBackgroundBitmap(freqKhz)
+        // Station image (logo) stretched to fill notification background, or clean default background
+        val logoPath = station?.logoPath.orEmpty()
+        val fileStamp = if (logoPath.isNotEmpty()) {
+            val logoFile = File(logoPath)
+            if (logoFile.exists()) "${logoFile.lastModified()}_${logoFile.length()}" else "missing"
+        } else {
+            ""
+        }
+        val logoKey = "$freqKhz:$logoPath:${station?.isCustomLogo == true}:${station?.lastUpdatedMs ?: 0L}:$fileStamp"
+        val key = NotificationKey(
+            freqKhz = freqKhz,
+            isFmOn = isFmOn,
+            isPlaying = isPlaying,
+            isSpeakerOn = isSpeakerOn,
+            isFavorite = isFavorite,
+            title = title,
+            subtitle = subtitle,
+            logoKey = logoKey,
+        )
+        lastNotification?.let { cached ->
+            if (lastNotificationKey == key) {
+                return cached
+            }
+        }
 
-        // Update MediaMetadata for PixelOS SystemUI MediaControlPanel
-        val metadata = MediaMetadata.Builder()
+        val stationLogo: Bitmap? = logoManager.getNotificationLogoBitmap(freqKhz)
+            ?.takeIf { !it.isRecycled }
+
+        // Framed widescreen notification artwork (preserves logo aspect ratio & palette), or clean default when absent
+        val metadataBuilder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle)
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, subtitle)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, freqLabel)
-            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, backgroundArtwork)
-            .putBitmap(MediaMetadata.METADATA_KEY_ART, backgroundArtwork)
-            .build()
-        session.setMetadata(metadata)
+        if (stationLogo != null) {
+            metadataBuilder
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, stationLogo)
+                .putBitmap(MediaMetadata.METADATA_KEY_ART, stationLogo)
+        }
+        session.setMetadata(metadataBuilder.build())
 
         // Update PlaybackState + CustomActions (Favorite & Speaker) for PixelOS SystemUI
         val stateCode = if (isFmOn && isPlaying) {
@@ -122,8 +172,10 @@ class FmMediaNotificationHelper(private val service: Context) {
         } else {
             R.drawable.ic_notif_favorite_border
         }
-        val favLabel = service.getString(
-            if (isFavorite) R.string.action_unfavorite else R.string.action_favorite
+        val favLabel = styleGoogleSansFlex(
+            service.getString(
+                if (isFavorite) R.string.action_unfavorite else R.string.action_favorite
+            )
         )
         val favCustomAction = PlaybackState.CustomAction.Builder(
             CUSTOM_ACTION_FAVORITE,
@@ -136,8 +188,10 @@ class FmMediaNotificationHelper(private val service: Context) {
         } else {
             R.drawable.ic_notif_headphones
         }
-        val speakerLabel = service.getString(
-            if (isSpeakerOn) R.string.action_speaker else R.string.action_headset
+        val speakerLabel = styleGoogleSansFlex(
+            service.getString(
+                if (isSpeakerOn) R.string.action_speaker else R.string.action_headset
+            )
         )
         val speakerCustomAction = PlaybackState.CustomAction.Builder(
             CUSTOM_ACTION_SPEAKER,
@@ -169,7 +223,7 @@ class FmMediaNotificationHelper(private val service: Context) {
 
         val prevAction = Notification.Action.Builder(
             android.graphics.drawable.Icon.createWithResource(service, R.drawable.ic_notif_prev),
-            service.getString(R.string.action_prev_station),
+            styleGoogleSansFlex(service.getString(R.string.action_prev_station)),
             servicePendingIntent(ACTION_PREV, 1),
         ).build()
 
@@ -178,13 +232,13 @@ class FmMediaNotificationHelper(private val service: Context) {
                 service,
                 if (isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play,
             ),
-            service.getString(if (isPlaying) R.string.action_pause else R.string.action_play),
+            styleGoogleSansFlex(service.getString(if (isPlaying) R.string.action_pause else R.string.action_play)),
             servicePendingIntent(ACTION_PLAY_PAUSE, 2),
         ).build()
 
         val nextAction = Notification.Action.Builder(
             android.graphics.drawable.Icon.createWithResource(service, R.drawable.ic_notif_next),
-            service.getString(R.string.action_next_station),
+            styleGoogleSansFlex(service.getString(R.string.action_next_station)),
             servicePendingIntent(ACTION_NEXT, 3),
         ).build()
 
@@ -192,10 +246,10 @@ class FmMediaNotificationHelper(private val service: Context) {
             .setMediaSession(session.sessionToken)
             .setShowActionsInCompactView(0, 1, 2)
 
-        return Notification.Builder(service, CHANNEL_ID)
+        val builder = Notification.Builder(service, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_pixel_fm)
-            .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentTitle(styleGoogleSansFlex(title))
+            .setContentText(styleGoogleSansFlex(subtitle))
             .setContentIntent(contentIntent)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -206,7 +260,21 @@ class FmMediaNotificationHelper(private val service: Context) {
             .addAction(playPauseAction)
             .addAction(nextAction)
             .setStyle(mediaStyle)
-            .build()
+        if (stationLogo != null) {
+            builder.setLargeIcon(stationLogo)
+        }
+        return builder.build()
+            .also { built ->
+                lastNotificationKey = key
+                lastNotification = built
+            }
+    }
+
+    private fun styleGoogleSansFlex(text: String): CharSequence {
+        if (text.isEmpty()) return text
+        return SpannableString(text).apply {
+            setSpan(TypefaceSpan("google-sans-flex"), 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        }
     }
 
     private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
