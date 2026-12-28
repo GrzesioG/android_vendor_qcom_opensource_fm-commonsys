@@ -130,4 +130,28 @@
     <string name="typ_Sports">Sports</string>
     <string name="typ_Talk">Talk</string>
     <string name="typ_Top_40">Top 40</string>
+
+    <!-- Home screen widgets -->
+    <string name="widget_hero_name">Expressive Radio Card</string>
+    <string name="widget_hero_desc">Station artwork, frequency, live RDS song info, and full playback controls.</string>
+    <string name="widget_compact_name">Compact Dock Strip</string>
+    <string name="widget_compact_desc">Slim horizontal bar with station frequency, RDS info, and quick seek/play controls.</string>
+    <string name="widget_tile_name">Quick-Tune Tile</string>
+    <string name="widget_tile_desc">Compact square tile with favorite presets, station frequency, and one-tap play.</string>
+    <string name="widget_status_live">LIVE</string>
+    <string name="widget_status_paused">PAUSED</string>
+    <string name="widget_status_off">OFF</string>
+    <string name="widget_playing">Playing</string>
+    <string name="widget_paused">Paused</string>
+    <string name="widget_play_label">Play FM</string>
+    <string name="widget_preview_freq">103.8</string>
+    <string name="widget_preview_mhz">MHz</string>
+    <string name="widget_preview_station">:KISS :*</string>
+    <string name="widget_preview_rds">Daft Punk – Get Lucky</string>
+    <string name="widget_preview_preset_1">103.8</string>
+    <string name="widget_preview_preset_2">87.8</string>
+    <string name="widget_config_title">Customize Quick-Tune Tile</string>
+    <string name="widget_config_shape">Tile shape</string>
+    <string name="widget_config_color">Background color</string>
+    <string name="widget_config_apply">Apply</string>
 </resources>

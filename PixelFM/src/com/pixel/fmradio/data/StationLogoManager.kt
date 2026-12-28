@@ -37,6 +37,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 import com.pixel.fmradio.FmSharedPreferences
 import com.pixel.fmradio.PresetStation
+import com.pixel.fmradio.widget.FmWidgetManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -124,6 +125,10 @@ class StationLogoManager private constructor(private val appContext: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    private val widgetLogoCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
     fun addLogoUpdatedListener(listener: (Int) -> Unit) {
         logoListeners.addIfAbsent(listener)
     }
@@ -136,6 +141,28 @@ class StationLogoManager private constructor(private val appContext: Context) {
         for (listener in logoListeners) {
             listener(freqKhz)
         }
+        val pm = appContext.getSystemService(android.os.PowerManager::class.java)
+        if (pm == null || pm.isInteractive) {
+            FmWidgetManager.updateAllWidgets(appContext)
+        }
+    }
+
+    fun getWidgetLogoBitmap(freqKhz: Int): Bitmap? {
+        val repo = StationRepository.getInstance(appContext)
+        val path = repo.getStation(freqKhz)?.logoPath ?: return null
+        val file = File(path)
+        if (!file.exists()) return null
+        val cacheKey = "widget_${freqKhz}_${file.lastModified()}_${file.length()}"
+        widgetLogoCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        val full = getLogoBitmap(freqKhz)?.takeIf { !it.isRecycled } ?: return null
+        val size = 160
+        val scaled = if (full.width <= size && full.height <= size) {
+            full
+        } else {
+            Bitmap.createScaledBitmap(full, size, size, true)
+        }
+        widgetLogoCache.put(cacheKey, scaled)
+        return scaled
     }
 
     fun getLogoBitmap(freqKhz: Int): Bitmap? {
@@ -172,7 +199,13 @@ class StationLogoManager private constructor(private val appContext: Context) {
         notifyLogoUpdated(freqKhz)
     }
 
+    private fun hasAppliedLogo(station: RadioStation?): Boolean {
+        val path = station?.logoPath ?: return false
+        return path.isNotBlank() && File(path).exists()
+    }
+
     suspend fun saveLogoFromUri(freqKhz: Int, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        autoFetchJobs.remove(freqKhz)?.cancel()
         try {
             val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
                 stream.readBytes()
@@ -192,6 +225,14 @@ class StationLogoManager private constructor(private val appContext: Context) {
         queryUsed: String,
         isCustom: Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (isCustom) {
+            autoFetchJobs.remove(freqKhz)?.cancel()
+        } else {
+            val existing = StationRepository.getInstance(appContext).getStation(freqKhz)
+            if (hasAppliedLogo(existing) || existing?.isCustomLogo == true) {
+                return@withContext false
+            }
+        }
         try {
             val bitmap = downloadBitmap(imageUrl) ?: return@withContext false
             saveProcessedBitmap(freqKhz, bitmap, isCustom = isCustom, queryUsed = queryUsed)
@@ -207,6 +248,13 @@ class StationLogoManager private constructor(private val appContext: Context) {
         isCustom: Boolean,
         queryUsed: String,
     ): Boolean {
+        val repo = StationRepository.getInstance(appContext)
+        if (!isCustom) {
+            val existing = repo.getStation(freqKhz)
+            if (hasAppliedLogo(existing) || existing?.isCustomLogo == true) {
+                return false
+            }
+        }
         val normalized = normalizeSquareBitmap(source, MAX_LOGO_SIZE_PX)
         val targetFile = logoFileFor(freqKhz)
         val tmpFile = File(logosDir, "logo_${freqKhz}.tmp.png")
@@ -222,7 +270,7 @@ class StationLogoManager private constructor(private val appContext: Context) {
         }
         val cacheKey = "${freqKhz}_${targetFile.lastModified()}_${targetFile.length()}"
         bitmapCache.put(cacheKey, normalized)
-        StationRepository.getInstance(appContext).setStationLogo(
+        repo.setStationLogo(
             freqKhz = freqKhz,
             logoPath = targetFile.absolutePath,
             isCustom = isCustom,
@@ -242,6 +290,13 @@ class StationLogoManager private constructor(private val appContext: Context) {
         val repo = StationRepository.getInstance(appContext)
         if (!repo.isAutoFetchLogos()) return
 
+        // Do not search or update if a logo is already applied or user selected a personalized logo
+        val existing = repo.getStation(freqKhz)
+        if (hasAppliedLogo(existing) || existing?.isCustomLogo == true) {
+            autoFetchJobs.remove(freqKhz)?.cancel()
+            return
+        }
+
         val cleanedPs = normalizeRdsQuery(rawPs.orEmpty())
         val validPi = pi in 1..0xFFFF
         if (!validPi && cleanedPs.isEmpty()) return
@@ -254,22 +309,12 @@ class StationLogoManager private constructor(private val appContext: Context) {
             else -> "PS:$cleanedPs"
         }
 
-        val existing = repo.getStation(freqKhz)
-        if (existing != null) {
-            if (existing.isCustomLogo && existing.logoPath != null) return
-            if (existing.logoPath != null) {
-                if (existing.lastLogoQuery.equals("PI:${piHex}|SINGLE", ignoreCase = true)) return
-                if (existing.lastLogoQuery.equals(fallbackKey, ignoreCase = true)) return
-                if (validPi && existing.lastLogoQuery.equals("PI:$piHex", ignoreCase = true) && psKey.isEmpty()) return
-            }
-        }
-
         val countryIdx = FmSharedPreferences.getCountry()
         autoFetchJobs[freqKhz]?.cancel()
         autoFetchJobs[freqKhz] = scope.launch {
             delay(AUTO_FETCH_DEBOUNCE_MS)
             val current = repo.getStation(freqKhz)
-            if (current?.isCustomLogo == true && current.logoPath != null) return@launch
+            if (hasAppliedLogo(current) || current?.isCustomLogo == true) return@launch
             if (!repo.isAutoFetchLogos()) return@launch
 
             val effectivePs = cleanedPs.ifEmpty { normalizeRdsQuery(current?.rdsPs.orEmpty()) }
@@ -288,17 +333,13 @@ class StationLogoManager private constructor(private val appContext: Context) {
                 )
                 val bestPi = pickBestPiCandidate(effectivePs, piResults)
                 if (bestPi != null) {
+                    val latest = repo.getStation(freqKhz)
+                    if (hasAppliedLogo(latest) || latest?.isCustomLogo == true) return@launch
                     val effectivePiHex = formatPiHex(effectivePi)
                     val storedMarker = if (piResults.size <= 1) {
                         "PI:${effectivePiHex}|SINGLE"
                     } else {
                         "PI:${effectivePiHex}|${bestPi.imageUrl}"
-                    }
-                    if (current?.logoPath != null &&
-                        (current.lastLogoQuery.equals(storedMarker, ignoreCase = true) ||
-                            current.lastLogoQuery.equals("PI:${effectivePiHex}|${bestPi.imageUrl}", ignoreCase = true))
-                    ) {
-                        return@launch
                     }
                     val saved = saveLogoFromUrl(
                         freqKhz = freqKhz,
@@ -318,12 +359,13 @@ class StationLogoManager private constructor(private val appContext: Context) {
                 if (effectivePi in 1..0xFFFF) PresetStation.parsePI(effectivePi).trim() else ""
             }
             if (fallbackQuery.isEmpty()) return@launch
-            if (current?.logoPath != null && current.lastLogoQuery.equals("PS:$fallbackQuery", ignoreCase = true)) {
-                return@launch
-            }
+            val beforeFallback = repo.getStation(freqKhz)
+            if (hasAppliedLogo(beforeFallback) || beforeFallback?.isCustomLogo == true) return@launch
 
             val results = searchRadioBrowser(fallbackQuery)
             val best = pickBestLogoCandidate(fallbackQuery, results) ?: return@launch
+            val latest = repo.getStation(freqKhz)
+            if (hasAppliedLogo(latest) || latest?.isCustomLogo == true) return@launch
             val saved = saveLogoFromUrl(
                 freqKhz = freqKhz,
                 imageUrl = best.imageUrl,

@@ -111,6 +111,7 @@ import android.content.SharedPreferences.Editor;
 import com.pixel.fmradio.data.StationLogoManager;
 import com.pixel.fmradio.data.StationRepository;
 import com.pixel.fmradio.service.FmMediaNotificationHelper;
+import com.pixel.fmradio.widget.FmWidgetManager;
 import java.lang.Math;
 
 
@@ -124,6 +125,33 @@ public class FMRadioService extends Service
    private static final String FMRADIO_DEVICE_FD_STRING = "/dev/radio0";
    private static final String FMRADIO_NOTIFICATION_CHANNEL = "fmradio_notification_channel";
    private static final String LOGTAG = "FMService";//FMRadio.LOGTAG;
+
+   public static final String ACTION_WIDGET_TUNE = "com.pixel.fmradio.action.WIDGET_TUNE";
+   public static final String EXTRA_STARTED_IN_FOREGROUND = "extra_started_in_foreground";
+   private static volatile FMRadioService sActiveInstance = null;
+
+   public static boolean isInstanceRunning() {
+       return sActiveInstance != null;
+   }
+
+   public static FmWidgetManager.WidgetStateSnapshot getWidgetSnapshot() {
+       FMRadioService svc = sActiveInstance;
+       if (svc == null) {
+           return null;
+       }
+       boolean on = svc.isFmOn();
+       int freq = svc.mFreq > 0 ? svc.mFreq : FmSharedPreferences.getTunedFrequency();
+       if (freq <= 0) {
+           freq = 98100;
+       }
+       return new FmWidgetManager.WidgetStateSnapshot(
+           on,
+           on && !svc.isMuted(),
+           freq,
+           on ? svc.getProgramService() : "",
+           on ? svc.getRadioText() : ""
+       );
+   }
 
    private FmReceiver mReceiver;
    private final Object mReceiverLock = new Object();
@@ -314,6 +342,7 @@ public class FMRadioService extends Service
    @Override
    public void onCreate() {
       super.onCreate();
+      sActiveInstance = this;
 
       mPref = getApplicationContext().getSharedPreferences("SlimbusPref", MODE_PRIVATE);
       mEditor = mPref.edit();
@@ -455,6 +484,8 @@ public class FMRadioService extends Service
           mSession = null;
       }
 
+      sActiveInstance = null;
+      FmWidgetManager.updateAllWidgets(this);
       //unregisterReceiver(mIntentReceiver);
       mWakeLock.release();
       super.onDestroy();
@@ -1182,6 +1213,7 @@ public class FMRadioService extends Service
 
       if (intent != null && intent.getAction() != null) {
           String action = intent.getAction();
+          boolean startedInForeground = intent.getBooleanExtra(EXTRA_STARTED_IN_FOREGROUND, false);
           if (FmMediaNotificationHelper.ACTION_PLAY_PAUSE.equals(action)) {
               if (isFmOn()) {
                   if (isMuted()) {
@@ -1197,6 +1229,23 @@ public class FMRadioService extends Service
                       notifyEnabledChanged();
                   }
               }
+          } else if (ACTION_WIDGET_TUNE.equals(action)) {
+              int targetFreq = intent.getIntExtra(FmWidgetManager.EXTRA_FREQ_KHZ, -1);
+              if (targetFreq > 0) {
+                  if (isFmOn()) {
+                      if (isMuted()) {
+                          unMute();
+                          notifyMuteChanged(false);
+                      }
+                      tune(targetFreq);
+                  } else if (isAntennaAvailable()) {
+                      FmSharedPreferences.setTunedFrequency(targetFreq);
+                      if (fmOn()) {
+                          tune(targetFreq);
+                          notifyEnabledChanged();
+                      }
+                  }
+              }
           } else if (FmMediaNotificationHelper.ACTION_PREV.equals(action)) {
               if (isFmOn()) seek(false);
           } else if (FmMediaNotificationHelper.ACTION_NEXT.equals(action)) {
@@ -1206,6 +1255,28 @@ public class FMRadioService extends Service
                   fmOff(FM_OFF_FROM_APPLICATION);
                   notifyDisabledChanged();
               }
+          }
+
+          if (startedInForeground && !isFmOn()) {
+              if (!isAntennaAvailable()) {
+                  Toast.makeText(this, R.string.msg_noantenna, Toast.LENGTH_SHORT).show();
+              }
+              Notification fallback = mNotificationHelper.buildMediaNotification(
+                  mSession,
+                  FmSharedPreferences.getTunedFrequency(),
+                  false,
+                  false,
+                  mSpeakerPhoneOn,
+                  "",
+                  "",
+                  0
+              );
+              startForeground(FMRADIOSERVICE_STATUS, fallback,
+                  ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+              stopForeground(Service.STOP_FOREGROUND_REMOVE);
+              FmWidgetManager.updateAllWidgets(this);
+              stopSelf(startId);
+              return START_NOT_STICKY;
           }
       }
 
@@ -2177,6 +2248,7 @@ public class FMRadioService extends Service
               mPendingRdsNotificationRefresh = false;
               scheduleNotificationUpdate(true);
           }
+          FmWidgetManager.updateAllWidgets(FMRadioService.this);
        }
     };
     /* Handle all the Screen Off actions:
@@ -2186,6 +2258,7 @@ public class FMRadioService extends Service
        public void run() {
           mIsScreenOn = false;
           mHandler.removeCallbacks(mNotificationUpdateRunnable);
+          FmWidgetManager.cancelPendingRdsRefresh();
           setLowPowerMode(true);
        }
     };
@@ -2246,6 +2319,7 @@ public class FMRadioService extends Service
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
           mLastPostedNotification = notification;
           mFMOn = true;
+          FmWidgetManager.updateAllWidgets(this);
       }
    }
 
@@ -2258,6 +2332,7 @@ public class FMRadioService extends Service
       }
       gotoIdleState();
       mFMOn = false;
+      FmWidgetManager.updateAllWidgets(this);
    }
 
    private void gotoIdleState() {
@@ -4092,6 +4167,7 @@ public class FMRadioService extends Service
                }
                if (isFmOn()) {
                    scheduleRdsNotificationUpdate();
+                   FmWidgetManager.requestRdsWidgetRefresh(FMRadioService.this);
                }
             }
          } catch (RemoteException e)
@@ -4135,6 +4211,7 @@ public class FMRadioService extends Service
                }
                if (isFmOn()) {
                    scheduleRdsNotificationUpdate();
+                   FmWidgetManager.requestRdsWidgetRefresh(FMRadioService.this);
                }
             }
          } catch (RemoteException e)

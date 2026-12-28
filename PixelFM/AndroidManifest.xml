@@ -76,6 +76,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".widget.FmTileWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_config_title"
+            android:theme="@style/Theme.PixelFM">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name="com.pixel.fmradio.FMMediaButtonIntentReceiver"
             android:exported="true">
@@ -88,6 +98,42 @@
             android:name=".FMRadioService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".widget.FmHeroWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_hero_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_fm_hero_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.FmCompactWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_compact_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_fm_compact_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.FmTileWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_tile_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_fm_tile_info" />
+        </receiver>
     </application>
 </manifest>
 

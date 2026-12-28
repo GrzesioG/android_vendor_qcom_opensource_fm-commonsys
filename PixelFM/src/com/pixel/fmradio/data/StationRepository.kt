@@ -3,6 +3,7 @@ package com.pixel.fmradio.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.pixel.fmradio.widget.FmWidgetManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +86,7 @@ class StationRepository private constructor(private val appContext: Context) {
             saveToDiskLocked(current)
         }
         notifyListeners()
+        FmWidgetManager.updateAllWidgets(appContext)
         return newState
     }
 
@@ -100,6 +102,7 @@ class StationRepository private constructor(private val appContext: Context) {
             saveToDiskLocked(current)
         }
         notifyListeners()
+        FmWidgetManager.updateAllWidgets(appContext)
     }
 
     fun updateRdsMetadata(
@@ -167,6 +170,7 @@ class StationRepository private constructor(private val appContext: Context) {
             }
         }
         notifyListeners()
+        FmWidgetManager.updateAllWidgets(appContext)
     }
 
     fun deleteStation(freqKhz: Int) {
@@ -182,6 +186,7 @@ class StationRepository private constructor(private val appContext: Context) {
             }
         }
         notifyListeners()
+        FmWidgetManager.updateAllWidgets(appContext)
     }
 
     fun clearNonFavorites() {

@@ -646,7 +646,7 @@ private fun StationHeroCard(
                     ) {
                         Text(
                             text = freqText,
-                            style = MaterialTheme.typography.displayLarge,
+                            style = com.pixel.fmradio.ui.theme.HeroFrequencyTextStyle,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
                         )

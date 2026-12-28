@@ -142,6 +142,7 @@ private fun googleSansFlexFont(
     weight: FontWeight,
     axisWeight: Int,
     opticalSize: Float? = null,
+    axisWidth: Float? = null,
 ): Font =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val settings = buildList {
@@ -149,6 +150,9 @@ private fun googleSansFlexFont(
             add(FontVariation.Setting("ROND", 100f))
             if (opticalSize != null) {
                 add(FontVariation.Setting("opsz", opticalSize))
+            }
+            if (axisWidth != null) {
+                add(FontVariation.Setting("wdth", axisWidth))
             }
         }.toTypedArray()
         Font(
@@ -160,17 +164,32 @@ private fun googleSansFlexFont(
         Font(resId = R.font.google_sans_flex_var, weight = weight)
     }
 
-private fun buildGoogleSansFlexFamily(opticalSize: Float? = null): FontFamily = FontFamily(
-    googleSansFlexFont(FontWeight.Light, 450, opticalSize),
-    googleSansFlexFont(FontWeight.Normal, 500, opticalSize),
-    googleSansFlexFont(FontWeight.Medium, 580, opticalSize),
-    googleSansFlexFont(FontWeight.SemiBold, 640, opticalSize),
-    googleSansFlexFont(FontWeight.Bold, 700, opticalSize),
-    googleSansFlexFont(FontWeight.ExtraBold, 760, opticalSize),
+private fun buildGoogleSansFlexFamily(
+    opticalSize: Float? = null,
+    axisWidth: Float? = null,
+): FontFamily = FontFamily(
+    googleSansFlexFont(FontWeight.Light, 450, opticalSize, axisWidth),
+    googleSansFlexFont(FontWeight.Normal, 500, opticalSize, axisWidth),
+    googleSansFlexFont(FontWeight.Medium, 580, opticalSize, axisWidth),
+    googleSansFlexFont(FontWeight.SemiBold, 640, opticalSize, axisWidth),
+    googleSansFlexFont(FontWeight.Bold, 700, opticalSize, axisWidth),
+    googleSansFlexFont(FontWeight.ExtraBold, 760, opticalSize, axisWidth),
 )
 
 val GoogleSansFlexFontFamily = buildGoogleSansFlexFamily()
 val GoogleSansFlexDisplayFontFamily = buildGoogleSansFlexFamily(opticalSize = 52f)
+val GoogleSansFlexFrequencyFontFamily = FontFamily(
+    googleSansFlexFont(FontWeight.SemiBold, axisWeight = 640, opticalSize = 52f, axisWidth = 76f),
+)
+
+val HeroFrequencyTextStyle = TextStyle(
+    fontFamily = GoogleSansFlexFrequencyFontFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 54.sp,
+    lineHeight = 60.sp,
+    letterSpacing = (-0.5).sp,
+    fontFeatureSettings = "tnum",
+)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun createPixelFmTypography(context: Context): Typography {
